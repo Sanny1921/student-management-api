@@ -160,7 +160,111 @@ app.get('/health', (req, res) => {
   res.json({ status: 'ok', database: dbState === 1 ? 'connected' : 'disconnected' });
 });
 
-// TODO (day 3): student CRUD routes guarded by authenticate + requireAdmin
+// ---------- Student CRUD ----------
+
+const STUDENT_FIELDS = ['name', 'email', 'age', 'marks', 'city', 'department'];
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// Picks only the six student fields from a request body; unknown fields are ignored.
+function pickStudentFields(body) {
+  const out = {};
+  for (const key of STUDENT_FIELDS) {
+    if (body[key] !== undefined) out[key] = body[key];
+  }
+  return out;
+}
+
+// Validates student data. partial=true allows a subset of fields (PUT).
+// Returns an error message string, or null when valid.
+function validateStudent(data, partial) {
+  for (const key of STUDENT_FIELDS) {
+    if (!partial && data[key] === undefined) return `${key} is required`;
+  }
+  const strings = ['name', 'email', 'city', 'department'];
+  for (const key of strings) {
+    if (data[key] !== undefined && (typeof data[key] !== 'string' || !data[key].trim())) {
+      return `${key} must be a non-empty string`;
+    }
+  }
+  if (data.email !== undefined && !EMAIL_RE.test(data.email)) return 'email must be a valid email address';
+  if (data.age !== undefined && (!Number.isInteger(data.age) || data.age < 1 || data.age > 120)) {
+    return 'age must be an integer between 1 and 120';
+  }
+  if (data.marks !== undefined && (typeof data.marks !== 'number' || data.marks < 0 || data.marks > 100)) {
+    return 'marks must be a number between 0 and 100';
+  }
+  return null;
+}
+
+function studentJson(s) {
+  return { id: s._id, name: s.name, email: s.email, age: s.age, marks: s.marks, city: s.city, department: s.department };
+}
+
+function duplicateEmail(err) {
+  return err && err.code === 11000;
+}
+
+// List students. Both roles may read. Filters, sorting and pagination arrive in the next milestone.
+app.get('/api/students', authenticate, async (req, res) => {
+  const students = await Student.find().sort({ createdAt: -1 });
+  res.json({ students: students.map(studentJson) });
+});
+
+// View one student. Both roles may read.
+app.get('/api/students/:id', authenticate, async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(404).json({ error: 'Student not found' });
+  }
+  const student = await Student.findById(req.params.id);
+  if (!student) return res.status(404).json({ error: 'Student not found' });
+  res.json({ student: studentJson(student) });
+});
+
+// Add a student. Admin only.
+app.post('/api/students', authenticate, requireAdmin, async (req, res) => {
+  const data = pickStudentFields(req.body || {});
+  const invalid = validateStudent(data, false);
+  if (invalid) return res.status(400).json({ error: invalid });
+  try {
+    const student = await Student.create(data);
+    res.status(201).json({ student: studentJson(student) });
+  } catch (err) {
+    if (duplicateEmail(err)) return res.status(409).json({ error: 'A student with this email already exists' });
+    res.status(400).json({ error: 'Invalid student data' });
+  }
+});
+
+// Update a student. Admin only. Accepts any subset of the six fields.
+app.put('/api/students/:id', authenticate, requireAdmin, async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(404).json({ error: 'Student not found' });
+  }
+  const data = pickStudentFields(req.body || {});
+  if (Object.keys(data).length === 0) {
+    return res.status(400).json({ error: 'At least one student field is required' });
+  }
+  const invalid = validateStudent(data, true);
+  if (invalid) return res.status(400).json({ error: invalid });
+  try {
+    const student = await Student.findByIdAndUpdate(req.params.id, data, { new: true, runValidators: true });
+    if (!student) return res.status(404).json({ error: 'Student not found' });
+    res.json({ student: studentJson(student) });
+  } catch (err) {
+    if (duplicateEmail(err)) return res.status(409).json({ error: 'A student with this email already exists' });
+    res.status(400).json({ error: 'Invalid student data' });
+  }
+});
+
+// Delete a student. Admin only.
+app.delete('/api/students/:id', authenticate, requireAdmin, async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(404).json({ error: 'Student not found' });
+  }
+  const student = await Student.findByIdAndDelete(req.params.id);
+  if (!student) return res.status(404).json({ error: 'Student not found' });
+  res.json({ deleted: true, id: student._id });
+});
+
 // TODO (day 4): filters, sort and pagination on GET /api/students
 
 // ---------- Start ----------
@@ -210,4 +314,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { app, User, Student, authenticate, requireAdmin };
+module.exports = { app, User, Student, authenticate, requireAdmin, validateStudent };
