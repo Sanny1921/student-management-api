@@ -204,10 +204,67 @@ function duplicateEmail(err) {
   return err && err.code === 11000;
 }
 
-// List students. Both roles may read. Filters, sorting and pagination arrive in the next milestone.
+// Escapes user input so filters use literal substring matching, never user-supplied regex.
+function escapeRegex(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// Parses a numeric query parameter. Returns { value } or { error }.
+function parseNumber(raw, name) {
+  const value = Number(raw);
+  if (!Number.isFinite(value)) return { error: `${name} must be a number` };
+  return { value };
+}
+
+// List students with filters, sorting and pagination. Both roles may read.
+// ?city=Patna&department=Computer&marksGt=70&ageMin=18&ageMax=25&sort=desc&page=1&limit=10
+// City/department: case-insensitive literal substring. marksGt: strictly greater.
+// Age bounds inclusive. sort=asc|desc sorts marks; default is newest first.
+// page starts at 1; limit is 1-100, default 10. Combined filters use AND.
 app.get('/api/students', authenticate, async (req, res) => {
-  const students = await Student.find().sort({ createdAt: -1 });
-  res.json({ students: students.map(studentJson) });
+  const filter = {};
+  if (req.query.city) filter.city = new RegExp(escapeRegex(String(req.query.city)), 'i');
+  if (req.query.department) filter.department = new RegExp(escapeRegex(String(req.query.department)), 'i');
+  if (req.query.marksGt !== undefined) {
+    const parsed = parseNumber(req.query.marksGt, 'marksGt');
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+    filter.marks = { $gt: parsed.value };
+  }
+  if (req.query.ageMin !== undefined || req.query.ageMax !== undefined) {
+    filter.age = {};
+    if (req.query.ageMin !== undefined) {
+      const parsed = parseNumber(req.query.ageMin, 'ageMin');
+      if (parsed.error) return res.status(400).json({ error: parsed.error });
+      filter.age.$gte = parsed.value;
+    }
+    if (req.query.ageMax !== undefined) {
+      const parsed = parseNumber(req.query.ageMax, 'ageMax');
+      if (parsed.error) return res.status(400).json({ error: parsed.error });
+      filter.age.$lte = parsed.value;
+    }
+  }
+
+  let sort = { createdAt: -1 };
+  if (req.query.sort !== undefined) {
+    if (req.query.sort === 'asc') sort = { marks: 1 };
+    else if (req.query.sort === 'desc') sort = { marks: -1 };
+    else return res.status(400).json({ error: 'sort must be asc or desc' });
+  }
+
+  const page = req.query.page !== undefined ? Number(req.query.page) : 1;
+  const limit = req.query.limit !== undefined ? Number(req.query.limit) : 10;
+  if (!Number.isInteger(page) || page < 1) return res.status(400).json({ error: 'page must be an integer starting at 1' });
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) return res.status(400).json({ error: 'limit must be an integer between 1 and 100' });
+
+  const total = await Student.countDocuments(filter);
+  const students = await Student.find(filter)
+    .sort(sort)
+    .skip((page - 1) * limit)
+    .limit(limit);
+  res.json({
+    students: students.map(studentJson),
+    pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+  });
 });
 
 // View one student. Both roles may read.
@@ -302,10 +359,37 @@ async function seedAdmin() {
   await mongoose.disconnect();
 }
 
+
+// `node index.js seed` inserts six fictional demo students. Records whose email
+// already exists are skipped, so it is safe to run more than once.
+const DEMO_STUDENTS = [
+  { name: 'Aarav Demo', email: 'aarav@example.com', age: 20, marks: 86, city: 'Patna', department: 'Computer Science' },
+  { name: 'Diya Sample', email: 'diya@example.com', age: 19, marks: 92, city: 'Patna', department: 'Mathematics' },
+  { name: 'Rohan Test', email: 'rohan@example.com', age: 22, marks: 67, city: 'Gaya', department: 'Computer Science' },
+  { name: 'Sara Placeholder', email: 'sara@example.com', age: 21, marks: 74, city: 'Muzaffarpur', department: 'Physics' },
+  { name: 'Kabir Mock', email: 'kabir@example.com', age: 18, marks: 58, city: 'Gaya', department: 'Mathematics' },
+  { name: 'Meera Fake', email: 'meera@example.com', age: 23, marks: 81, city: 'Patna', department: 'Physics' },
+];
+
+async function seedStudents() {
+  await mongoose.connect(process.env.MONGO_URI);
+  let inserted = 0, skipped = 0;
+  for (const record of DEMO_STUDENTS) {
+    const exists = await Student.findOne({ email: record.email });
+    if (exists) { skipped++; continue; }
+    await Student.create(record);
+    inserted++;
+  }
+  console.log(`Seed done: ${inserted} inserted, ${skipped} already existed.`);
+  await mongoose.disconnect();
+}
+
 if (require.main === module) {
   const command = process.argv[2];
   if (command === 'seed-admin') {
     seedAdmin();
+  } else if (command === 'seed') {
+    seedStudents();
   } else {
     start().catch((err) => {
       console.error('Failed to start:', err.message);
@@ -314,4 +398,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { app, User, Student, authenticate, requireAdmin, validateStudent };
+module.exports = { app, User, Student, authenticate, requireAdmin, validateStudent, DEMO_STUDENTS };

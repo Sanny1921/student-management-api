@@ -16,7 +16,7 @@ Work in progress, built in daily milestones:
 1. Project scaffold + Mongoose models (this commit)
 2. Authentication (bcrypt + JWT) and role middleware - done
 3. Student CRUD with admin-only writes - done
-4. Filters, sorting and pagination
+4. Filters, sorting and pagination - done
 5. Validation and error-code polish
 6. React frontend
 7. Deployment and full README with endpoint table + demo checklist
