@@ -9,11 +9,13 @@ const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
 
 const app = express();
-app.use(express.json());
+// Small body cap: nothing in this API legitimately needs more than 100kb.
+app.use(express.json({ limit: '100kb' }));
 app.use(cors({ origin: process.env.FRONTEND_URL || true }));
 
 const SALT_ROUNDS = 12;
 const TOKEN_TTL = '2h';
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // ---------- Mongoose models ----------
 
@@ -97,6 +99,12 @@ app.post('/api/auth/register', async (req, res) => {
     if (!name || !email || !password) {
       return res.status(400).json({ error: 'name, email and password are required' });
     }
+    if (typeof name !== 'string' || !name.trim()) {
+      return res.status(400).json({ error: 'name must be a non-empty string' });
+    }
+    if (typeof email !== 'string' || !EMAIL_RE.test(email)) {
+      return res.status(400).json({ error: 'email must be a valid email address' });
+    }
     if (!validPassword(password)) {
       return res.status(400).json({ error: 'Password must be 8-72 bytes' });
     }
@@ -115,11 +123,19 @@ app.post('/api/auth/register', async (req, res) => {
       return res.status(409).json({ error: 'Email is already registered' });
     }
     const passwordHash = await bcrypt.hash(password, SALT_ROUNDS);
-    const user = await User.create({ name, email, passwordHash, role: assignedRole });
-    res.status(201).json({
-      token: signToken(user),
-      user: { id: user._id, name: user.name, email: user.email, role: user.role },
-    });
+    try {
+      const user = await User.create({ name, email, passwordHash, role: assignedRole });
+      res.status(201).json({
+        token: signToken(user),
+        user: { id: user._id, name: user.name, email: user.email, role: user.role },
+      });
+    } catch (err) {
+      // Two registrations racing the same email: the unique index catches it.
+      if (err && err.code === 11000) {
+        return res.status(409).json({ error: 'Email is already registered' });
+      }
+      throw err;
+    }
   } catch (err) {
     res.status(500).json({ error: 'Registration failed' });
   }
@@ -129,7 +145,7 @@ app.post('/api/auth/register', async (req, res) => {
 app.post('/api/auth/login', async (req, res) => {
   try {
     const { email, password } = req.body || {};
-    if (!email || !password) {
+    if (!email || !password || typeof password !== 'string') {
       return res.status(400).json({ error: 'email and password are required' });
     }
     const user = await User.findOne({ email: String(email).toLowerCase() });
@@ -163,7 +179,6 @@ app.get('/health', (req, res) => {
 // ---------- Student CRUD ----------
 
 const STUDENT_FIELDS = ['name', 'email', 'age', 'marks', 'city', 'department'];
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // Picks only the six student fields from a request body; unknown fields are ignored.
 function pickStudentFields(body) {
@@ -241,6 +256,9 @@ app.get('/api/students', authenticate, async (req, res) => {
       const parsed = parseNumber(req.query.ageMax, 'ageMax');
       if (parsed.error) return res.status(400).json({ error: parsed.error });
       filter.age.$lte = parsed.value;
+    }
+    if (filter.age.$gte !== undefined && filter.age.$lte !== undefined && filter.age.$gte > filter.age.$lte) {
+      return res.status(400).json({ error: 'ageMin must not be greater than ageMax' });
     }
   }
 
@@ -322,7 +340,26 @@ app.delete('/api/students/:id', authenticate, requireAdmin, async (req, res) => 
   res.json({ deleted: true, id: student._id });
 });
 
-// TODO (day 4): filters, sort and pagination on GET /api/students
+// ---------- JSON fallbacks ----------
+
+// Fallback handlers answer JSON instead of the Express HTML pages. They are
+// installed by start() just before listening, so test harnesses that mount
+// extra routes after requiring this module are not shadowed by the 404.
+function installFallbacks() {
+  app.use((req, res) => {
+    res.status(404).json({ error: 'Route not found' });
+  });
+  // eslint-disable-next-line no-unused-vars
+  app.use((err, req, res, next) => {
+    if (err && err.type === 'entity.parse.failed') {
+      return res.status(400).json({ error: 'Request body must be valid JSON' });
+    }
+    if (err && err.type === 'entity.too.large') {
+      return res.status(413).json({ error: 'Request body too large' });
+    }
+    res.status(500).json({ error: 'Internal server error' });
+  });
+}
 
 // ---------- Start ----------
 
@@ -331,6 +368,7 @@ const PORT = process.env.PORT || 4000;
 async function start() {
   await mongoose.connect(process.env.MONGO_URI);
   console.log('MongoDB connected');
+  installFallbacks();
   app.listen(PORT, () => console.log(`API listening on port ${PORT}`));
 }
 
@@ -398,4 +436,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { app, User, Student, authenticate, requireAdmin, validateStudent, DEMO_STUDENTS };
+module.exports = { app, User, Student, authenticate, requireAdmin, validateStudent, installFallbacks, DEMO_STUDENTS };
