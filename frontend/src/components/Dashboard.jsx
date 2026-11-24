@@ -1,20 +1,33 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '../api.js';
+import FilterBar from './FilterBar.jsx';
+import StudentForm from './StudentForm.jsx';
+import StudentTable from './StudentTable.jsx';
 
-// Student list with pagination. CRUD forms and the filter bar land in the
-// next milestone; this screen proves login + authenticated list end to end.
+const EMPTY_FILTERS = { city: '', department: '', marksGt: '', ageMin: '', ageMax: '', sort: '' };
+
+// Student list with filters, sorting, pagination, and (for admins) full CRUD.
 export default function Dashboard({ user, onLogout }) {
+  const isAdmin = user.role === 'admin';
   const [students, setStudents] = useState([]);
   const [pagination, setPagination] = useState({ page: 1, limit: 10, total: 0, pages: 0 });
   const [page, setPage] = useState(1);
+  const [filters, setFilters] = useState(EMPTY_FILTERS);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [showAdd, setShowAdd] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
 
-  const load = useCallback(async (targetPage) => {
+  const load = useCallback(async (targetPage, activeFilters) => {
     setLoading(true);
     setError('');
+    const params = new URLSearchParams({ page: String(targetPage), limit: '10' });
+    for (const [key, value] of Object.entries(activeFilters)) {
+      if (value !== '' && value !== undefined) params.set(key, value);
+    }
     try {
-      const data = await apiFetch(`/api/students?page=${targetPage}&limit=10`);
+      const data = await apiFetch(`/api/students?${params}`);
       setStudents(data.students);
       setPagination(data.pagination);
     } catch (err) {
@@ -25,8 +38,33 @@ export default function Dashboard({ user, onLogout }) {
   }, []);
 
   useEffect(() => {
-    load(page);
-  }, [page, load]);
+    load(page, filters);
+  }, [page, filters, load]);
+
+  function applyFilters(next) {
+    setPage(1);
+    setFilters(next);
+  }
+
+  async function handleDelete(student) {
+    if (!window.confirm(`Delete ${student.name}? This cannot be undone.`)) return;
+    setDeletingId(student.id);
+    setError('');
+    try {
+      await apiFetch(`/api/students/${student.id}`, { method: 'DELETE' });
+      load(page, filters);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setDeletingId(null);
+    }
+  }
+
+  function closeForm() {
+    setShowAdd(false);
+    setEditing(null);
+    load(page, filters);
+  }
 
   return (
     <div className="page">
@@ -45,39 +83,37 @@ export default function Dashboard({ user, onLogout }) {
       <section className="card">
         <div className="list-head">
           <h2>Students</h2>
-          <span className="muted">{pagination.total} total</span>
+          <div className="list-head-right">
+            <span className="muted">{pagination.total} total</span>
+            {isAdmin && !showAdd && !editing && (
+              <button type="button" onClick={() => setShowAdd(true)}>
+                Add student
+              </button>
+            )}
+          </div>
         </div>
+
+        <FilterBar initial={filters} onApply={applyFilters} />
+
         {error && <p className="error" role="alert">{error}</p>}
+
+        {showAdd && <StudentForm onDone={closeForm} onCancel={() => setShowAdd(false)} />}
+        {editing && <StudentForm student={editing} onDone={closeForm} onCancel={() => setEditing(null)} />}
+
         {loading ? (
           <p className="muted">Loading students...</p>
         ) : students.length === 0 ? (
-          <p className="muted">No students yet.</p>
+          <p className="muted">No students match.</p>
         ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Email</th>
-                <th>Age</th>
-                <th>Marks</th>
-                <th>City</th>
-                <th>Department</th>
-              </tr>
-            </thead>
-            <tbody>
-              {students.map((s) => (
-                <tr key={s.id}>
-                  <td>{s.name}</td>
-                  <td>{s.email}</td>
-                  <td>{s.age}</td>
-                  <td>{s.marks}</td>
-                  <td>{s.city}</td>
-                  <td>{s.department}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <StudentTable
+            students={students}
+            isAdmin={isAdmin}
+            onEdit={(s) => { setShowAdd(false); setEditing(s); }}
+            onDelete={handleDelete}
+            deletingId={deletingId}
+          />
         )}
+
         <div className="pager">
           <button type="button" className="secondary" disabled={page <= 1} onClick={() => setPage(page - 1)}>
             Previous
